@@ -18,12 +18,13 @@
 
 from typing import Annotated
 
-from fastapi import Depends, Query
+from fastapi import Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth_route import auth_router, public, roles
 from app.api.deps import get_current_user
 from app.common.roles import RoleCode
+from app.core.config import settings
 from app.db.session import get_db_session
 from app.schemas.auth import (
     AuthUser,
@@ -55,7 +56,13 @@ _CurrentUser = Annotated[AuthUser, Depends(get_current_user)]
 @public()
 async def register(dto: RegisterRequest, session: _DB) -> RegisterResult:
     """注册（公开；REQUIRE_EMAIL_VERIFICATION=true 且带邮箱时需邮件激活，
-    否则注册即授 USER 角色、status=1 立即可登录）"""
+    否则注册即授 USER 角色、status=1 立即可登录）
+
+    ALLOW_REGISTRATION=false 时整体关闭。用 403 而不是 404：地址是对的，
+    是「这个能力被管理员关了」，让调用方能区分「路径写错」与「功能关闭」。
+    """
+    if not settings.ALLOW_REGISTRATION:
+        raise HTTPException(status_code=403, detail="注册已关闭，请联系管理员开通账号")
     return await auth_service.register(session, dto)
 
 

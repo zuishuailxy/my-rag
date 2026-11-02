@@ -111,6 +111,13 @@ class Settings(BaseSettings):
     REDIS_PASSWORD: str = ""
     REDIS_DB: int = 0
 
+    # ---- 注册开关----
+    # 公网部署（演示 / 生产）时通常要关：/auth/register 是 @public()，任何人可自助
+    # 建号，建完就能调 LLM / embedding / rerank —— 烧的是部署者的 API 额度。
+    # 默认 True 保持开发与既有测试行为不变；上线时设 false，账号由管理员预建
+    #（见 scripts/create_demo_user.py）。
+    ALLOW_REGISTRATION: bool = True
+
     # ---- 邮箱验证----
     # 默认 false：注册后立即可登录；true 时需邮件激活
     REQUIRE_EMAIL_VERIFICATION: bool = False
