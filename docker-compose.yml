@@ -154,6 +154,15 @@ services:
       timeout: 10s
       retries: 5
       start_period: 40s
+    networks:
+      default:
+        # 无下划线的网络别名，给容器化的后端用。
+        # 原因：botocore 对 endpoint 主机名做正则校验
+        # （^((?!-)[A-Z\d-]{1,63}(?<!-)\.)*...$），下划线不在允许字符集内，
+        # `http://knowledge_hub_rustfs:9000` 会直接 `ValueError: Invalid endpoint`，
+        # 且发生在模块导入期 → 后端进程根本起不来。
+        aliases:
+          - rustfs
 
   # Neo4j — KG 知识图谱
   neo4j:

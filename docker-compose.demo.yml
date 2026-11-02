@@ -1,0 +1,128 @@
+# 面试演示用编排：复用已在运行的中间件，只补应用层（backend + web）
+#
+# 独立 project 名（必须）：
+#   compose 默认用目录名做 project 名，主 docker-compose.yml 与本文件在同一目录，
+#   两者会被认为是同一个 project。后果是：这里的中间件容器会被判定为「孤儿」
+#   （实测启动时就会打印 Found orphan containers），而 `down --remove-orphans`
+#   会连 PG / ES / Neo4j 一起删掉 —— 数据全没。
+#   显式命名后两个 project 彻底隔离，本文件的 down 只影响 backend 与 web。
+name: myrag-demo
+#
+# 为什么不重写一份完整 compose：
+#   1. 现有 8 个中间件容器（PG/Mongo/ES/Neo4j/Redis/MQ/RustFS）已灌满数据
+#      （467 chunk、7 用户、ES 索引、Neo4j 图谱），重建一套要重跑索引与建图；
+#   2. 演示机器是 8C16G，两套并存会 OOM。
+# 所以这里只声明应用层，中间件通过 external network 复用。
+#
+# 启动：docker compose -f docker-compose.demo.yml up -d --build
+# 访问：http://127.0.0.1:8080
+services:
+  # ---- 后端 API ----
+  backend:
+    build:
+      context: ./backend
+    container_name: myrag_demo_backend
+    restart: unless-stopped
+    # 密钥与业务配置全部来自 backend/.env（不复制、不进仓库）
+    env_file:
+      - ./backend/.env
+    environment:
+      # ⚠️ 这一组是这个文件存在的核心理由。
+      # backend/.env 里写的是 localhost —— 在容器内 localhost 指向容器自己，
+      # 不是宿主机的中间件。没有这组覆盖，后端会连不上任何依赖，且报错形态是
+      # 「Connection refused」而不是「配置错了」，很容易误判成中间件挂了。
+      POSTGRES_HOST: knowledge_hub_postgres
+      MONGO_HOST: knowledge_hub_mongodb
+      REDIS_HOST: knowledge_hub_redis
+      ELASTICSEARCH_NODE: http://knowledge_hub_elasticsearch:9200
+      NEO4J_URI: bolt://knowledge_hub_neo4j:7687
+      RABBITMQ_URL: amqp://guest:guest@knowledge_hub_rabbitmq:5672
+      # ⚠️ 必须用无下划线的别名 rustfs，不能用 container_name：
+      # botocore 对 endpoint 主机名跑正则 ^((?!-)[A-Z\d-]{1,63}(?<!-)\.)*...$，
+      # 下划线不在允许字符集里 → 直接 ValueError: Invalid endpoint，
+      # 且报错发生在模块导入期（services/rustfs.py 的模块级单例），整个进程起不来。
+      # 别名由主 docker-compose.yml 的 networks.aliases 声明。
+      RUSTFS_ENDPOINT: http://rustfs:9000
+
+      # 图片对外地址用**相对路径**，由 nginx 的 /files/ 反代到 rustfs。
+      # 这样公网域名（隧道每次重启都会变）不用回写数据库，
+      # 也不会出现「换域名后所有文档图片裂掉」。
+      RUSTFS_PUBLIC_URL: /files
+
+      # 生产姿态：DEBUG=true 会开放 /docs 与 /redoc，
+      # 等于把 80 个端点的交互式手册挂在公网。
+      DEBUG: "false"
+
+      # 关掉公开注册。/auth/register 是 @public()，开着等于让任何人
+      # 自助建号来烧你的 LLM / embedding / rerank 额度。
+      # 演示账号用 scripts/create_demo_user.py 预建。
+      ALLOW_REGISTRATION: "false"
+
+      # 同域部署（前端与 /api 同一域名）不触发 CORS，
+      # 保留 localhost 只为本地直连调试；刻意不用 "*" ——
+      # 代码里 allow_credentials=True，与通配符组合会被浏览器拒绝。
+      CORS_ORIGINS: '["http://localhost:8080","http://127.0.0.1:8080"]'
+
+      # Langfuse 自建那套占 3.5G 内存，演示不需要链路追踪；
+      # 且 .env 里 LANGFUSE_HOST 指向 localhost:3000（错误端口），开着只会刷连接错误。
+      LANGFUSE_TRACING: "false"
+    networks:
+      - common-network
+    healthcheck:
+      # 用 python 而不是 curl/wget：python:3.12-slim 两者都不装
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health',timeout=3).status==200 else 1)\"",
+        ]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+
+  # ---- 前端静态站点 + 反向代理 ----
+  web:
+    build:
+      context: ./frontend
+    container_name: myrag_demo_web
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      # 只绑回环：公网入口是隧道，不是这个端口。
+      # 绑 0.0.0.0 会让局域网内任何人直接摸到演示站。
+      - "127.0.0.1:8080:80"
+    networks:
+      - common-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  # ---- 公网隧道（可选，用 profile 控制）----
+  # 不放进默认启动：本地演示不需要，且每次重启都会换一个新域名。
+  # 需要公网链接时：docker compose -f docker-compose.demo.yml --profile tunnel up -d tunnel
+  #
+  # 用官方镜像而不是装宿主二进制：本机 brew 是 Intel 版、在 arm64 上跑不起来
+  #（Bad CPU type in executable），而 GitHub release 直连只有约 7KB/s。
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: myrag_tunnel
+    restart: unless-stopped
+    command: tunnel --url http://web:80 --no-autoupdate
+    depends_on:
+      web:
+        condition: service_started
+    networks:
+      - common-network
+    profiles:
+      - tunnel
+
+networks:
+  common-network:
+    # 由主 docker-compose.yml 创建（name: common-network）。
+    # external: true 表示「不归我管，我只加入」，所以这里的 up/down 不会误删它
+    # —— 否则 `down` 会把中间的数据库网络一起拆掉。
+    external: true
