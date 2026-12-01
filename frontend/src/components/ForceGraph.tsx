@@ -202,21 +202,23 @@ function buildOption(
           silent: true,
           lineStyle: edgeLineStyle(edge.kind),
         })),
-        // layoutAnimation 必须开，关掉节点会叠在原点只剩箭头空转
+        // layoutAnimation 关闭：让力导向同步迭代到收敛后一次性渲染，
+        // 避免逐帧重绘（friction 0.68/0.72 收敛需约 520 轮，逐帧约 8s 持续占主线程）。
+        // 节点无 x/y 时 ECharts 会赋随机初始位置，关动画不会叠在原点。
         force: compact
           ? {
               repulsion: 240,
               gravity: 0.05,
               edgeLength: 110,
               friction: 0.72,
-              layoutAnimation: true,
+              layoutAnimation: false,
             }
           : {
               repulsion: 160,
               gravity: 0.12,
               edgeLength: 70,
               friction: 0.68,
-              layoutAnimation: true,
+              layoutAnimation: false,
             },
         labelLayout: { hideOverlap: true, moveOverlap: "shiftY" },
         lineStyle: { opacity: 0.9 },
