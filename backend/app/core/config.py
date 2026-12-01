@@ -316,8 +316,8 @@ class Settings(BaseSettings):
     VISION_API_KEY: str | None = None
     # baseURL 留空用 DashScope 官方兼容口
     VISION_BASE_URL: str | None = None
-    # 模型 ID 以百炼控制台为准：qwen-vl-max（通用）/ qwen-vl-ocr（专用 OCR）
-    VISION_MODEL: str = "qwen-vl-max"
+    # 模型 ID 以百炼控制台为准；qwen-vl-max 已下线（404 model_not_found），改用 OCR 专用模型匹配图片转 Markdown 场景
+    VISION_MODEL: str = "qwen-vl-ocr"
     # 单张图片识别超时（毫秒）
     VISION_TIMEOUT_MS: int = 60000
 
