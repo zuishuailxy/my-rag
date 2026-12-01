@@ -49,7 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.document_access import access_from_user, empty_scope
 from app.core.config import settings
 from app.db.session import async_session_factory
-from app.services.llm_budget import usage_callbacks
+from app.services.llm_budget import _langfuse_handler, usage_callbacks
 from app.pipeline.types import ChunkHit
 from app.schemas.ai import ChatStreamRequest, CreateSessionRequest
 from app.schemas.auth import AuthUser
@@ -854,8 +854,15 @@ class AiStreamService:
         try:
             # custom 流 = 工具内 get_stream_writer 推来的 data-*；messages = 模型 token/思考；
             # updates = 工具结果。
+            # Langfuse 工具埋点：handler 必须挂在 agent 执行层，LLM 构造器上的那份
+            # 捕获不到 on_tool_start——工具事件由 agent 触发，不经过 LLM 的 callback 链。
+            # 只挂 trace handler、不挂 LlmUsageHandler：后者每次 usage_callbacks() 都
+            # new 一份，LLM 构造器已挂一份，这里再挂会让本地 token 双记。Langfuse
+            # handler 是全局单例且 add_handler 按实例去重，两处挂同一实例不会重复上报。
+            _trace = _langfuse_handler()
             agent_stream = agent.astream(
                 {"messages": messages},
+                config={"callbacks": [_trace] if _trace is not None else []},
                 stream_mode=["messages", "updates", "custom"],
             )
             async for mode, payload in agent_stream:
